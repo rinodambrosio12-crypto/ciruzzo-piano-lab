@@ -76,7 +76,7 @@ function stop(){
   timers=[];
   if(output){
     try{
-      output.clear();
+      if (typeof output.clear === 'function') output.clear();
       for(let c=0;c<16;c++){
         output.send([176+c,64,0]);
         output.send([176+c,123,0]);
