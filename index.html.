@@ -1,0 +1,256 @@
+
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ciruzzo Piano Lab 3.1</title>
+<style>
+body{font:17px system-ui;background:#f4f5f8;color:#182235;max-width:950px;margin:40px auto;padding:16px}
+section{background:white;border:1px solid #ddd;border-radius:16px;padding:20px;margin:16px 0}
+button,select,input{font:inherit;padding:10px;margin:5px;border:1px solid #aaa;border-radius:8px}
+button{background:#183c63;color:white;cursor:pointer}
+pre{white-space:pre-wrap;max-height:450px;overflow:auto;background:#f4f5f8;padding:12px}
+small{color:#555}
+</style>
+</head>
+<body>
+<h1>Ciruzzo Piano Lab 3.1</h1>
+<p>Web Edition · Kawai CA701 · MIDI Studio</p>
+
+<section>
+<button id="connect">Connetti MIDI</button>
+<p>Ingresso <select id="inp"></select>
+Uscita <select id="out"></select></p>
+<p id="status">Non connesso</p>
+</section>
+
+<section>
+<h2>Dimostrazione</h2>
+<label>Modalità
+<select id="mode">
+<option value="chord">Accordi</option>
+<option value="arp">Arpeggi</option>
+</select></label>
+<label>Tempo
+<input id="bpm" type="number" min="30" max="150" value="80" style="width:75px"> BPM
+</label>
+<p>
+<button id="demo">Suona il giro di Do</button>
+<button id="stop">Stop / tutte le note off</button>
+</p>
+<p>Do – Lam – Rem – Sol7 – Do</p>
+</section>
+
+<section>
+<h2>Registrazione della tua esecuzione</h2>
+<button id="record">Nuova registrazione</button>
+<button id="finish">Termina registrazione</button>
+<button id="replay">Riascolta sul Kawai</button>
+<button id="save">Esporta JSON</button>
+<p id="count">0 eventi</p>
+<small>I dati restano nella memoria del browser.
+Non vengono inviati a GitHub.
+Salva la registrazione prima di chiudere la pagina.</small>
+</section>
+
+<section>
+<h2>Trasferimento a Ciruzzo</h2>
+<p id="summary">Nessuna registrazione disponibile.</p>
+<button id="copy">Copia registrazione</button>
+<h3>Eventi MIDI integrali</h3>
+<pre id="log">In attesa di registrazione</pre>
+</section>
+
+<script>
+const $=id=>document.getElementById(id);
+let midi,input,output,events=[];
+let recording=false,start=0,timers=[];
+
+function status(s){
+  $('status').textContent=s;
+}
+
+function stop(){
+  timers.forEach(clearTimeout);
+  timers=[];
+  if(output){
+    try{
+      output.clear();
+      for(let c=0;c<16;c++){
+        output.send([176+c,64,0]);
+        output.send([176+c,123,0]);
+        output.send([176+c,120,0]);
+      }
+    }catch(e){status(e.message)}
+  }
+}
+
+function payload(){
+  return JSON.stringify({
+    format:'Ciruzzo MIDI events v1',
+    events:events
+  });
+}
+
+function render(){
+  let duration=events.length
+    ? events[events.length-1].ms/1000 : 0;
+  $('count').textContent=events.length+' eventi registrati';
+  $('summary').textContent=
+    'Eventi: '+events.length+
+    ' | Durata: '+duration.toFixed(2)+' secondi';
+  $('log').textContent=payload();
+}
+
+function selectPort(){
+  stop();
+  if(input)input.onmidimessage=null;
+  input=midi.inputs.get($('inp').value);
+  output=midi.outputs.get($('out').value);
+  if(input)input.onmidimessage=e=>{
+    if(!recording)return;
+    events.push({
+      ms:Math.max(0,performance.now()-start),
+      data:Array.from(e.data)
+    });
+    $('count').textContent=events.length+' eventi';
+  };
+  status('Ingresso: '+(input?.name||'assente')+
+    ' | Uscita: '+(output?.name||'assente'));
+}
+
+function ports(){
+  for(const [id,ps] of [
+    ['inp',midi.inputs],['out',midi.outputs]
+  ]){
+    let el=$(id),old=el.value;
+    el.replaceChildren();
+    for(const p of ps.values())
+      el.add(new Option(p.name,p.id));
+    if(ps.has(old))el.value=old;
+    else{
+      let k=[...ps.values()].find(p=>/CA701/i.test(p.name));
+      if(k)el.value=k.id;
+    }
+  }
+  selectPort();
+}
+
+$('connect').onclick=async()=>{
+  try{
+    midi=await navigator.requestMIDIAccess({sysex:false});
+    ports();
+    midi.onstatechange=ports;
+  }catch(e){status('Errore MIDI: '+e.message)}
+};
+
+$('inp').onchange=$('out').onchange=selectPort;
+$('stop').onclick=stop;
+$('mode').onchange=stop;
+
+function play(seq){
+  if(!output){
+    status('Connetti prima una uscita MIDI');
+    return;
+  }
+  if(recording){
+    status('Termina prima la registrazione');
+    return;
+  }
+  stop();
+  for(const e of seq){
+    timers.push(setTimeout(()=>{
+      try{output.send(e.data)}
+      catch(err){stop();status(err.message)}
+    },e.ms));
+  }
+}
+
+function note(seq,n,t,d,v){
+  seq.push(
+    {ms:t,data:[144,n,v]},
+    {ms:t+d,data:[128,n,0]}
+  );
+}
+
+$('demo').onclick=()=>{
+  let b=60000/Math.max(30,Math.min(150,
+    Number($('bpm').value)||80));
+  let seq=[];
+  let ch=[
+    [36,[60,64,67]],
+    [45,[60,64,69]],
+    [38,[62,65,69]],
+    [43,[59,62,65,67]]
+  ];
+  for(let i=0;i<9;i++){
+    let [bass,ns]=ch[i%4],t=i*4*b;
+    note(seq,bass,t,3.8*b,52);
+    if($('mode').value==='arp'&&i<8){
+      for(let j=0;j<8;j++)
+        note(seq,ns[j%ns.length],
+          t+j*b/2,b*.45,65);
+    }else{
+      ns.forEach(n=>note(seq,n,t,3.8*b,65));
+    }
+  }
+  play(seq);
+};
+
+$('record').onclick=()=>{
+  if(!input){
+    status('Connetti prima un ingresso MIDI');
+    return;
+  }
+  stop();
+  events=[];
+  start=performance.now();
+  recording=true;
+  $('count').textContent='Registrazione in corso';
+  $('summary').textContent='Registrazione in corso';
+  $('log').textContent='';
+};
+
+$('finish').onclick=()=>{
+  recording=false;
+  render();
+};
+
+$('replay').onclick=()=>{
+  if(recording||!events.length)return;
+  let seq=events.filter(e=>
+    e.data[0]>=128&&e.data[0]<240);
+  play(seq);
+  if(seq.length&&output)
+    timers.push(setTimeout(stop,
+      seq[seq.length-1].ms+150));
+};
+
+$('save').onclick=()=>{
+  if(recording)return;
+  let blob=new Blob([payload()],
+    {type:'application/json'});
+  let a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='Ciruzzo_registrazione.json';
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+
+$('copy').onclick=async()=>{
+  if(recording)return;
+  try{
+    await navigator.clipboard.writeText(payload());
+    $('summary').textContent=
+      'Registrazione copiata: '+events.length+' eventi';
+  }catch(e){
+    $('summary').textContent=
+      'Copia non riuscita: '+e.message;
+  }
+};
+
+window.addEventListener('pagehide',stop);
+</script>
+</body>
+</html>
